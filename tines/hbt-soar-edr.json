@@ -55,7 +55,7 @@
           "parent_process": "<<retrieve_detections.body.detect.event.PARENT.FILE_PATH>>",
           "internal_ip": "<<retrieve_detections.body.routing.int_ip>>",
           "external_ip": "<<retrieve_detections.body.routing.ext_ip>>",
-          "mitre": "<<retrieve_detections.body.detect_mtd.tags[0]>>",
+          "mitre": "<<retrieve_detections.body.detect_mtd.technique>>",
           "event_type": "<<retrieve_detections.body.routing.event_type>>",
           "limacharlie_link": "<<retrieve_detections.body.link>>",
           "sensor_sid": "<<retrieve_detections.body.routing.sid>>",
