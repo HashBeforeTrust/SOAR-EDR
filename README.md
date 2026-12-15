@@ -68,9 +68,9 @@ Current detections include:
 | Detection | MITRE ATT&CK |
 |---|---|
 | Credential dumping tools | T1003 |
-| LSASS dumping | T1003.001 |
-| Encoded PowerShell | T1059.001 |
-| PowerShell reverse shell | T1059.001 |
+| ProcDump or Rundll32 referencing LSASS | T1003.001 |
+| Suspicious PowerShell indicators | T1059.001 |
+| PowerShell TCP client indicator | T1059.001 |
 | Netcat reverse shell | T1059 |
 | Certutil download/decode | T1105 |
 | BITSAdmin download | T1197 |
@@ -79,7 +79,7 @@ Current detections include:
 | Windows Service creation | T1543.003 |
 | Windows Defender tampering | T1562.001 |
 | Office application spawning shell | T1204.002 |
-| LaZagne execution | T1003 |
+| LaZagne indicator | T1555 |
 
 Example response metadata:
 
@@ -92,7 +92,11 @@ Example response metadata:
     technique: T1059.001
 ```
 
-Severity and MITRE metadata are passed from LimaCharlie to Tines and then displayed in Discord.
+Tines forwards severity and technique metadata. The current Discord embed displays severity.
+
+### Detection validation
+
+Run the [offline checks](tests/README.md) before importing changes. The 14 rules include two separate LSASS indicators. LaZagne has its own rule. ATT&CK IDs are investigation leads. A process name alone cannot establish that credentials were accessed.
 
 ## Discord Bot
 
@@ -141,7 +145,7 @@ HBT-SOAR-EDR/
 │   └── *.yaml
 │
 ├── tines/
-│   └── HBT-SOAR-EDR.json
+│   └── hbt-soar-edr.json
 │
 ├── .env.example
 ├── .gitignore
