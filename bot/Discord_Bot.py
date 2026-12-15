@@ -1,336 +1,181 @@
-import os
+"""Discord analyst decisions for a single-user LimaCharlie lab."""
+import asyncio
 import hmac
-import aiohttp
+import os
+from urllib.parse import urlsplit
 
-import discord
+import aiohttp
 from aiohttp import web
+import discord
 from dotenv import load_dotenv
 
 
-load_dotenv()
-
-DISCORD_TOKEN = os.environ["DISCORD_TOKEN"]
-DISCORD_USER_ID = int(os.environ["DISCORD_USER_ID"])
-TINES_SECRET = os.environ["TINES_SECRET"]
-TINES_DECISION_WEBHOOK = os.environ["TINES_DECISION_WEBHOOK"]
-TINES_DECISION_SECRET = os.environ["TINES_DECISION_SECRET"]
-
-PORT = int(os.getenv("PORT", "8080"))
-
-intents = discord.Intents.none()
-bot = discord.Client(intents=intents)
-
-runner = None
+def required(name):
+    value = os.environ.get(name, "").strip()
+    if not value:
+        raise ValueError(f"Missing setting {name}")
+    return value
 
 
-def safe_value(data, key):
-    value = data.get(key)
-
-    if value is None or value == "":
-        return "brak"
-
-    return str(value)[:1000]
+def field(data, key, limit=180):
+    value = str(data.get(key) or "").strip() or "—"
+    value = discord.utils.escape_markdown(value)
+    return value if len(value) <= limit else value[:limit - 1] + "…"
 
 
-async def send_decision_to_tines(action, sid, host, oid, interaction):
-    payload = {
-        "action": action,
-        "sid": sid,
-        "host": host,
-        "oid": oid,
-        "discord_user_id": str(interaction.user.id),
-        "discord_user": str(interaction.user)
-    }
+def make_embed(data):
+    link = data.get("limacharlie_link")
+    url = None
+    if isinstance(link, str) and len(link) <= 1024:
+        try:
+            parsed = urlsplit(link)
+            if (parsed.scheme == "https" and parsed.netloc in
+                    {"app.limacharlie.io", "limacharlie.io"} and
+                    not any(c.isspace() for c in link)):
+                url = link
+        except ValueError:
+            pass
+    embed = discord.Embed(title=field(data, "alert_name", 120), url=url,
+                          colour=discord.Colour.red())
+    for name, key, length in [
+        ("Host", "host", 160), ("User", "user", 140), ("Severity", "severity", 40),
+        ("MITRE ATT&CK", "mitre", 80), ("Event", "event_type", 80),
+        ("Internal IP", "internal_ip", 60), ("External IP", "external_ip", 60),
+        ("File path", "file", 420), ("SHA256", "sha256", 80),
+        ("Parent process", "parent_process", 350), ("Command line", "command_line", 500),
+    ]:
+        embed.add_field(name=name, value=field(data, key, length), inline=length < 200)
+    return embed
 
-    headers = {
-        "Authorization": f"Bearer {TINES_DECISION_SECRET}",
-        "Content-Type": "application/json"
-    }
 
+async def send_decision(action, target, interaction):
+    payload = dict(target, action=action, discord_user_id=str(interaction.user.id),
+                   discord_user=str(interaction.user),
+                   decision_id=str(interaction.message.id))
+    headers = {"Authorization": "Bearer " + required("TINES_DECISION_SECRET")}
     timeout = aiohttp.ClientTimeout(total=10)
-
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(
-            TINES_DECISION_WEBHOOK,
-            json=payload,
-            headers=headers
-        ) as response:
-
-            response_text = await response.text()
-
-            if response.status >= 300:
-                raise RuntimeError(
-                    f"Tines error {response.status}: {response_text}"
-                )
+        async with session.post(required("TINES_DECISION_WEBHOOK"), json=payload,
+                                headers=headers, allow_redirects=False) as response:
+            return 200 <= response.status < 300
 
 
 class IsolationView(discord.ui.View):
-
-    def __init__(self, sid, host, oid):
+    def __init__(self, analyst, target):
         super().__init__(timeout=600)
+        self.analyst = analyst
+        self.target = target
+        self.claimed = False
+        self.message = None
 
-        self.sid = sid
-        self.host = host
-        self.oid = oid
-        self.decided = False
+    def disable(self):
+        for button in self.children:
+            button.disabled = True
 
-    async def check_user(self, interaction):
-        if interaction.user.id != DISCORD_USER_ID:
-            await interaction.response.send_message(
-                "❌ Nie masz uprawnień do wykonania tej akcji."
-            )
-            return False
+    async def on_timeout(self):
+        self.disable()
+        if self.message:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass
 
-        return True
-
-    def disable_buttons(self):
-        for item in self.children:
-            item.disabled = True
-
-    @discord.ui.button(
-        label="Izoluj maszynę",
-        style=discord.ButtonStyle.danger,
-        emoji="🔒"
-    )
-    async def isolate_button(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button
-    ):
-
-        if not await self.check_user(interaction):
+    async def decide(self, interaction, action):
+        if interaction.user.id != self.analyst:
+            await interaction.response.send_message("Brak uprawnień.", ephemeral=True)
             return
-
-        if self.decided:
-            await interaction.response.send_message(
-                "Decyzja dla tego alertu została już podjęta."
-            )
+        if self.claimed or self.is_finished():
+            await interaction.response.send_message("Decyzja niedostępna.", ephemeral=True)
             return
-
+        # Claim before the first await on the authorized path (single event loop).
+        self.claimed = True
+        self.disable()
         try:
-            await send_decision_to_tines(
-                "isolate",
-                self.sid,
-                self.host,
-                self.oid,
-                interaction
-            )
-
-            self.decided = True
-            self.disable_buttons()
-
-            await interaction.response.edit_message(
-                view=self
-            )
-
-            await interaction.followup.send(
-                f"🔒 Wysłano żądanie izolacji hosta **{self.host}** do Tines."
-            )
-
-            self.stop()
-
-        except Exception as e:
-
-            await interaction.response.send_message(
-                f"❌ Nie udało się wysłać decyzji do Tines:\n`{e}`"
-            )
-
-    @discord.ui.button(
-        label="Nie izoluj",
-        style=discord.ButtonStyle.success,
-        emoji="✅"
-    )
-    async def no_isolate_button(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button
-    ):
-
-        if not await self.check_user(interaction):
+            await interaction.response.edit_message(view=self)
+        except discord.HTTPException:
+            self.claimed = False
+            for button in self.children:
+                button.disabled = False
             return
-
-        if self.decided:
-            await interaction.response.send_message(
-                "Decyzja dla tego alertu została już podjęta."
-            )
-            return
-
+        self.stop()
         try:
-            await send_decision_to_tines(
-                "no_isolate",
-                self.sid,
-                self.host,
-                self.oid,
-                interaction
-            )
-
-            self.decided = True
-            self.disable_buttons()
-
-            await interaction.response.edit_message(
-                view=self
-            )
-
-            await interaction.followup.send(
-                f"✅ Host **{self.host}** nie zostanie odizolowany."
-            )
-
-            self.stop()
-
-        except Exception as e:
-
-            await interaction.response.send_message(
-                f"❌ Nie udało się wysłać decyzji do Tines:\n`{e}`"
-            )
-
-
-async def tines_alert(request):
-
-    # Sprawdzenie sekretu
-    received_secret = request.headers.get("X-Tines-Secret", "")
-
-    if not hmac.compare_digest(received_secret, TINES_SECRET):
-        return web.json_response(
-            {"error": "unauthorized"},
-            status=401
-        )
-
-    try:
-        data = await request.json()
-    except Exception:
-        return web.json_response(
-            {"error": "invalid json"},
-            status=400
-        )
-
-    print("Odebrano alert z Tines:")
-    print(data)
-
-    embed = discord.Embed(
-        title="🚨 Suspicious File Execution",
-        description="Tines wykrył uruchomienie podejrzanego pliku.",
-        colour=discord.Colour.red()
-    )
-
-    embed.add_field(
-        name="🖥 Host",
-        value=safe_value(data, "host"),
-        inline=True
-    )
-
-    embed.add_field(
-        name="👤 User",
-        value=safe_value(data, "user"),
-        inline=True
-    )
-
-    embed.add_field(
-        name="⚠ Severity",
-        value=safe_value(data, "severity"),
-        inline=True
-    )
-
-    embed.add_field(
-        name="📄 File",
-        value=safe_value(data, "file"),
-        inline=False
-    )
-
-    embed.add_field(
-        name="📁 Path",
-        value=safe_value(data, "path"),
-        inline=False
-    )
-
-    embed.add_field(
-        name="🔑 SHA256",
-        value=safe_value(data, "sha256"),
-        inline=False
-    )
-
-    embed.add_field(
-        name="⚙ Command Line",
-        value=safe_value(data, "command_line"),
-        inline=False
-    )
-
-    embed.add_field(
-        name="🔗 Parent Process",
-        value=safe_value(data, "parent_process"),
-        inline=False
-    )
-
-    embed.add_field(
-        name="🛡 Source",
-        value=safe_value(data, "source"),
-        inline=True
-    )
-
-    try:
-        user = await bot.fetch_user(DISCORD_USER_ID)
-
-        sid = data.get("sensor_sid")
-        oid = data.get("oid")
-        host = data.get("host", "Unknown host")
-
-        if sid:
-            view = IsolationView(
-                sid=sid,
-                host=host,
-                oid=oid
-            )
-
-            await user.send(
-                embed=embed,
-                view=view
-            )
+            accepted = await send_decision(action, self.target, interaction)
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            accepted = False
+        if not accepted:
+            result = "Brak potwierdzenia. Sprawdź historię Tines i stan hosta przed ponowieniem."
+        elif action == "isolate":
+            result = "Tines przyjął żądanie izolacji. Sprawdź wynik w LimaCharlie."
         else:
-            await user.send(embed=embed)
+            result = "Tines przyjął decyzję „Nie izoluj”."
+        await interaction.followup.send(result)
 
-    except discord.Forbidden:
-        return web.json_response(
-            {"error": "Discord DM blocked"},
-            status=500
-        )
+    @discord.ui.button(label="Izoluj maszynę", style=discord.ButtonStyle.danger)
+    async def isolate(self, interaction, button):
+        await self.decide(interaction, "isolate")
 
-    except discord.HTTPException as e:
-        return web.json_response(
-            {"error": str(e)},
-            status=500
-        )
-
-    return web.json_response({
-        "status": "alert_sent"
-    })
+    @discord.ui.button(label="Nie izoluj", style=discord.ButtonStyle.success)
+    async def skip(self, interaction, button):
+        await self.decide(interaction, "no_isolate")
 
 
-@bot.event
-async def on_ready():
-    global runner
+def create_app(client, analyst, secret):
+    if not secret.strip():
+        raise ValueError("Empty TINES_SECRET")
 
-    print(f"✅ Discord bot zalogowany jako: {bot.user}")
+    async def alert(request):
+        provided = request.headers.get("X-Tines-Secret", "")
+        if not hmac.compare_digest(provided.encode(), secret.encode()):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        try:
+            data = await request.json()
+        except (ValueError, LookupError, web.HTTPBadRequest):
+            return web.json_response({"error": "invalid json"}, status=400)
+        if not isinstance(data, dict) or not any(
+            isinstance(data.get(k), str) and data[k].strip()
+            for k in ("alert_name", "host", "file")
+        ):
+            return web.json_response({"error": "invalid alert"}, status=400)
 
-    if runner is None:
-        app = web.Application()
+        embed = make_embed(data)
+        target = {"sid": data.get("sensor_sid"), "oid": data.get("oid"),
+                  "host": data.get("host")}
+        view = None
+        if all(isinstance(v, str) and v.strip() and len(v) <= 160 for v in target.values()):
+            view = IsolationView(analyst, target)
+            embed.set_footer(text="Decyzja dostępna przez 10 minut")
+        else:
+            embed.set_footer(text="Tylko podgląd • brakuje poprawnego hosta, SID lub OID")
+        try:
+            user = await client.fetch_user(analyst)
+            message = await user.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
+            if view:
+                view.message = message
+        except discord.HTTPException:
+            return web.json_response({"error": "discord delivery failed"}, status=502)
+        return web.json_response({"status": "alert_sent"})
 
-        app.router.add_post(
-            "/tines-alert",
-            tines_alert
-        )
-
-        runner = web.AppRunner(app)
-        await runner.setup()
-
-        site = web.TCPSite(
-            runner,
-            "0.0.0.0",
-            PORT
-        )
-
-        await site.start()
-
-        print(f"✅ API działa na porcie {PORT}")
-        print(f"Endpoint: /tines-alert")
+    app = web.Application(client_max_size=128 * 1024)
+    app.router.add_post("/tines-alert", alert)
+    return app
 
 
-bot.run(DISCORD_TOKEN)
+class AlertClient(discord.Client):
+    async def setup_hook(self):
+        app = create_app(self, int(required("DISCORD_USER_ID")), required("TINES_SECRET"))
+        self.runner = web.AppRunner(app, access_log=None)
+        await self.runner.setup()
+        await web.TCPSite(self.runner, "0.0.0.0", int(os.getenv("PORT", "8080"))).start()
+
+    async def close(self):
+        if hasattr(self, "runner"):
+            await self.runner.cleanup()
+        await super().close()
+
+
+if __name__ == "__main__":
+    load_dotenv()
+    required("TINES_DECISION_SECRET")
+    if urlsplit(required("TINES_DECISION_WEBHOOK")).scheme != "https":
+        raise ValueError("TINES_DECISION_WEBHOOK requires HTTPS")
+    AlertClient(intents=discord.Intents.none()).run(required("DISCORD_TOKEN"))

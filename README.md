@@ -32,7 +32,8 @@ Endpoint Isolation
 4. The bot sends a structured DM containing:
    - hostname
    - username
-   - severity
+   - alert name, severity and MITRE technique
+   - event type and IP addresses
    - file path
    - SHA256
    - command line
@@ -92,7 +93,26 @@ Example response metadata:
     technique: T1059.001
 ```
 
-Tines forwards severity and technique metadata. The current Discord embed displays severity.
+The bot displays the technique from the Tines payload. In the live Story, check that the HTTP Request action maps `mitre` to `<<retrieve_detections.body.detect_mtd.technique>>`. Verify the field against a sample detection before enabling the change. Editing this repository does not update a deployed Story.
+
+### Decision handling
+
+- Missing host, sensor SID or organization ID leaves the alert read-only.
+- The analyst has ten minutes to choose. The bot accepts one decision per active message in a single process. Duplicate webhook deliveries can still create separate messages.
+- The Discord message ID travels as `decision_id`. The exported Story does not deduplicate decisions.
+- An HTTP 2xx response confirms webhook acceptance only. Check the sensor state in LimaCharlie. After a timeout, review Tines history before retrying.
+- The bot compares a shared secret and requires HTTPS for outgoing decisions. Use a TLS proxy for incoming traffic and restrict access to the listener. Only send sanitized lab telemetry to Discord.
+
+### Offline tests
+
+From the repository root, run these commands with Python 3.12 in a virtual environment.
+
+```bash
+python -m pip install -r requirements.txt PyYAML
+python -m unittest discover -s tests -v
+```
+
+The bot tests use a local HTTP server and simulated Discord interactions and Tines responses. They require no tokens or live endpoint.
 
 ### Detection validation
 
