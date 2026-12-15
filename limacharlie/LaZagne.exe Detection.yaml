@@ -1,34 +1,29 @@
 detect:
   events:
-    - NEW_PROCESS
-    - EXISTING_PROCESS
+  - NEW_PROCESS
+  - EXISTING_PROCESS
   op: and
   rules:
-    - op: is windows
-    - op: or
-      rules:
-        - case sensitive: false
-          op: ends with
-          path: event/FILE_PATH
-          value: lazagne.exe
-        - case sensitive: false
-          op: ends with
-          path: event/COMMAND_LINE
-          value: all
-        - case sensitive: false
-          op: contains
-          path: event/COMMAND_LLINE
-          value: lazagne
-        - case sensitive: false
-          op: is
-          path: event/HASH
-          value: dc06d62ee95062e714f2566c95b8edaabfd387023b1bf98a09078b84007d5268
+  - op: is windows
+  - op: or
+    rules:
+    - case sensitive: false
+      op: is
+      path: event/FILE_PATH
+      value: lazagne.exe
+      file name: true
+    - case sensitive: false
+      op: is
+      path: event/HASH
+      value: dc06d62ee95062e714f2566c95b8edaabfd387023b1bf98a09078b84007d5268
 respond:
-  - action: report
-    metadata:
-      author: HashBeforeTrust
-      description: Detects Lazagne
-      level: medium
-      tags:
-        - attack.credential_access
-    name: HashBeforeTrust - HackTool - Lazagne
+- action: report
+  metadata:
+    author: HashBeforeTrust
+    description: LaZagne image name or lab hash observed
+    level: medium
+    tags:
+    - attack.credential_access
+    technique: T1555
+  name: HashBeforeTrust - HackTool - Lazagne
+  priority: 3
